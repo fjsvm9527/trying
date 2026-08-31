@@ -152,10 +152,25 @@ curl -fsSI --max-time 15 https://api2.cursor.sh >/dev/null || die "Cannot reach 
 curl -fsSI --max-time 15 https://api2direct.cursor.sh >/dev/null || warn "Cannot reach api2direct.cursor.sh (may still work)."
 
 log "Running worker preflight..."
-sudo -u "${RUN_USER}" env PATH="${RUN_HOME}/.local/bin:${PATH}" \
+sudo -u "${RUN_USER}" env \
+  PATH="${RUN_HOME}/.local/bin:${PATH}" \
+  CURSOR_API_KEY="${CURSOR_API_KEY}" \
   "${AGENT_BIN}" worker debug || warn "worker debug reported issues — worker may still start fine."
 
-# ── 7. systemd (optional) ─────────────────────────────────────────────────────
+# ── 7. launcher script (used by foreground/tmux/systemd) ─────────────────────
+LAUNCHER="${RUN_HOME}/.local/bin/cursor-worker-start"
+mkdir -p "${RUN_HOME}/.local/bin"
+cat > "${LAUNCHER}" << EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export CURSOR_API_KEY="\$(tr -d '[:space:]' < "${API_KEY_FILE}")"
+cd "${PROJECT_DIR}"
+exec "${AGENT_BIN}" worker --name "${WORKER_NAME}" --worker-dir "${PROJECT_DIR}" start
+EOF
+chmod +x "${LAUNCHER}"
+chown "${RUN_USER}:${RUN_USER}" "${LAUNCHER}" 2>/dev/null || true
+
+# ── 8. systemd (optional) ───────────────────────────────────────────────────
 install_systemd() {
   [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "systemd install needs sudo: CURSOR_INSTALL_SYSTEMD=1 sudo -E bash $0"
   log "Installing systemd service for user: ${RUN_USER}"
@@ -171,7 +186,7 @@ User=${RUN_USER}
 WorkingDirectory=${PROJECT_DIR}
 Environment=HOME=${RUN_HOME}
 Environment=PATH=${RUN_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=${RUN_HOME}/.local/bin/agent worker start --name ${WORKER_NAME} --api-key-file ${API_KEY_FILE}
+ExecStart=${LAUNCHER}
 Restart=always
 RestartSec=15
 
@@ -189,18 +204,6 @@ EOF
 if [[ "${CURSOR_INSTALL_SYSTEMD:-0}" == "1" ]]; then
   install_systemd
 fi
-
-# ── 8. tmux launcher script ───────────────────────────────────────────────────
-LAUNCHER="${RUN_HOME}/.local/bin/cursor-worker-start"
-mkdir -p "${RUN_HOME}/.local/bin"
-cat > "${LAUNCHER}" << EOF
-#!/usr/bin/env bash
-set -euo pipefail
-cd "${PROJECT_DIR}"
-exec "${AGENT_BIN}" worker start --name "${WORKER_NAME}" --api-key-file "${API_KEY_FILE}"
-EOF
-chmod +x "${LAUNCHER}"
-chown "${RUN_USER}:${RUN_USER}" "${LAUNCHER}" 2>/dev/null || true
 
 # ── done ──────────────────────────────────────────────────────────────────────
 cat << EOF
@@ -234,6 +237,7 @@ EOF
 
 if [[ "${CURSOR_SKIP_WORKER_START:-0}" != "1" && "${CURSOR_INSTALL_SYSTEMD:-0}" != "1" ]]; then
   log "Starting worker in foreground (Ctrl+C to stop). Use tmux or systemd for background."
+  export CURSOR_API_KEY
   cd "${PROJECT_DIR}"
-  exec "${AGENT_BIN}" worker start --name "${WORKER_NAME}" --api-key-file "${API_KEY_FILE}"
+  exec "${AGENT_BIN}" worker --name "${WORKER_NAME}" --worker-dir "${PROJECT_DIR}" start
 fi
